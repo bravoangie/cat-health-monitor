@@ -1,0 +1,110 @@
+
+name: Neakasa Connection Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connection-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install SDK
+        run: pip install neakasa-litterbox-sdk==0.2.4
+
+      - name: Test Neakasa API
+        env:
+          NEAKASA_EMAIL: ${{ secrets.NEAKASA_EMAIL }}
+          NEAKASA_PASSWORD: ${{ secrets.NEAKASA_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+          import time
+          from datetime import datetime, timezone, timedelta
+          from neakasa_litterbox_sdk import (
+              NeakasaClient, Region, RecordType
+          )
+
+          KST = timezone(timedelta(hours=9))
+
+          async def main():
+              stage = "login"
+              try:
+                  async with NeakasaClient(
+                      email=os.environ["NEAKASA_EMAIL"],
+                      password=os.environ["NEAKASA_PASSWORD"],
+                      region=Region.AP
+                  ) as client:
+                      await client.login()
+                      print("LOGIN: SUCCESS")
+
+                      stage = "devices"
+                      devices = await client.list_devices()
+                      print("DEVICE COUNT:", len(devices))
+                      if not devices:
+                          raise RuntimeError("No devices")
+
+                      for device in devices:
+                          print("MODEL:", device.product_name)
+                          print("ROLE:", device.role.name)
+
+                          stage = "cats"
+                          cats = await client.list_cats(
+                              device.device_name
+                          )
+                          names = {c.id: c.name for c in cats}
+                          print("CATS:", list(names.values()))
+
+                          stage = "history"
+                          end = int(time.time())
+                          records = await client.get_toilet_records(
+                              device.device_name,
+                              end - 7 * 86400,
+                              end
+                          )
+
+                          visits = [
+                              r for r in records
+                              if r.record_type == RecordType.CAT_VISIT
+                          ]
+                          print("TOTAL RECORDS:", len(records))
+                          print("CAT VISITS:", len(visits))
+
+                          if not visits:
+                              raise RuntimeError("No visits")
+
+                          for r in sorted(
+                              visits,
+                              key=lambda x: x.start_time,
+                              reverse=True
+                          )[:10]:
+                              dt = datetime.fromtimestamp(
+                                  r.start_time, KST
+                              )
+                              print(
+                                  dt.isoformat(),
+                                  names.get(r.cat_id, "Unknown"),
+                                  r.weight,
+                                  r.unit,
+                                  r.duration_seconds,
+                                  "sec"
+                              )
+
+                      print("TEST COMPLETED")
+              except Exception as exc:
+                  print("FAILED STAGE:", stage)
+                  print("ERROR TYPE:", type(exc).__name__)
+                  raise SystemExit(1) from None
+
+          asyncio.run(main())
+          PY
